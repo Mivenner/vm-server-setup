@@ -76,15 +76,6 @@ jobs:
           echo "----- log"; tail -n 60 /tmp/out/*.log
           [ "$code" -le 1 ] || { echo "voci critiche durante l'applicazione"; exit 1; }
           exit 0
-      - name: Diagnosi sshd
-        if: always()
-        shell: bash
-        run: |
-          sshd="$(command -v sshd || echo /usr/sbin/sshd)"
-          "$sshd" -V 2>&1 | head -2 || true
-          "$sshd" -t; echo "sshd -t: $?"
-          "$sshd" -T 2>&1 | head -5; echo "sshd -T: ${PIPESTATUS[0]}"
-          "$sshd" -T 2>/dev/null | grep -iE '^(permitrootlogin|passwordauthentication)' || true
       - name: Verifiche
         shell: bash
         run: |

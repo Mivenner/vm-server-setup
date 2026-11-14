@@ -5,7 +5,7 @@
 # Debian/Ubuntu, RHEL/Rocky/Alma/Fedora, openSUSE; Arch e Alpine con alcune voci non gestite. Richiede bash >= 4.
 # Uscita: piano 0 = niente da fare, 1 = modifiche previste; applicazione 0 = ok, 1 = avvisi, 2 = errori; 3 = errore d'uso.
 
-VERSION="1.0.0"; TOOL="VM Server Setup"; PREFIX="setup"
+VERSION="1.0.1"; TOOL="VM Server Setup"; PREFIX="setup"
 OUT_DIR=""; CLIENTE=""; TECNICO="${SUDO_USER:-${USER:-}}"; QUIET=0; JSON_ONLY=0; NO_COLOR=0
 SERVE=0; SERVE_PORT=8080; SERVE_BIND="127.0.0.1"
 PROFILE=""; APPLY=0; ASSUME_YES=0; OVERRIDES=()
@@ -295,7 +295,7 @@ is_rhel_like() { case " $OS_ID $OS_LIKE " in *" rhel "*|*" centos "*|*" rocky "*
 home_of() { getent passwd "$1" 2>/dev/null | cut -d: -f6; }
 has_key() { local h; h="$(home_of "$1")"; [ -n "$h" ] && [ -s "$h/.ssh/authorized_keys" ]; }
 sshd_bin() { command -v sshd 2>/dev/null || { [ -x /usr/sbin/sshd ] && echo /usr/sbin/sshd; }; }
-sshd_eff() { local b; b="$(sshd_bin)"; [ -n "$b" ] && [ "$IS_ROOT" -eq 1 ] && "$b" -T 2>/dev/null | awk -v k="$1" '$1==k {print $2; exit}'; }
+sshd_eff() { local b; b="$(sshd_bin)"; [ -n "$b" ] && [ "$IS_ROOT" -eq 1 ] && "$b" -T 2>/dev/null | awk -v k="$1" 'tolower($1)==k {print tolower($2); exit}'; }
 
 # --- passi -------------------------------------------------------------------------------------
 step_hostname() {
