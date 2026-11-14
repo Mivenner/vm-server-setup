@@ -76,6 +76,15 @@ jobs:
           echo "----- log"; tail -n 60 /tmp/out/*.log
           [ "$code" -le 1 ] || { echo "voci critiche durante l'applicazione"; exit 1; }
           exit 0
+      - name: Diagnosi sshd
+        if: always()
+        shell: bash
+        run: |
+          sshd="$(command -v sshd || echo /usr/sbin/sshd)"
+          "$sshd" -V 2>&1 | head -2 || true
+          "$sshd" -t; echo "sshd -t: $?"
+          "$sshd" -T 2>&1 | head -5; echo "sshd -T: ${PIPESTATUS[0]}"
+          "$sshd" -T 2>/dev/null | grep -iE '^(permitrootlogin|passwordauthentication)' || true
       - name: Verifiche
         shell: bash
         run: |
@@ -94,7 +103,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          bash ./vm-server-setup.sh --no-color -p /tmp/ci.conf --set PACCHETTI=curl -o /tmp/out; code=$?
+          bash ./vm-server-setup.sh --no-color -p /tmp/ci.conf --set PACCHETTI=curl --set AGGIORNA=no -o /tmp/out; code=$?
           echo "Codice di uscita: $code"
           if [ "${{ matrix.strict }}" = "1" ] && [ "$code" -ne 0 ]; then echo "restano modifiche da fare dopo l'applicazione"; exit 1; fi
           [ "$code" -le 1 ] || exit 1
