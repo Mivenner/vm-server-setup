@@ -7,7 +7,7 @@ Release di correzione e trasparenza: prima mostra il piano, poi applica; questa 
 - **Policy firewall davvero su blocco.** Prima di attivare il firewall vengono aperte la porta SSH e le porte del profilo, poi impostata la policy predefinita in ingresso su blocco (`ufw default deny incoming` o target `DROP` firewalld). Lo stato precedente viene salvato con timestamp nella cartella di output.
 - **Regole preesistenti visibili.** Il piano elenca le regole ufw/firewalld già presenti e dichiara che restano attive: lo script aggiunge porte e policy, non rimuove regole.
 - **Backup prima delle modifiche.** `/etc/hosts`, aggiornamenti automatici e jail fail2ban vengono copiati con timestamp prima della scrittura; se il backup fallisce, il file non viene modificato.
-- **Guard anti-blocco SSH.** Password e root vengono limitati solo con una chiave SSH valida e utilizzabile, con permessi e proprietario verificati o corretti in modo idempotente.
+- **Guard anti-blocco SSH.** Password e root vengono limitati solo con una chiave SSH valida e utilizzabile, con permessi e proprietario verificati o corretti in modo idempotente, incluso il bit setgid ereditato dalla home su Alpine (`.ssh` 2700 → 700).
 - **`html_esc` corretto su bash 5.2+** per i report HTML.
 
 ## Altro

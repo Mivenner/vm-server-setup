@@ -192,6 +192,12 @@ if [ "$(stat -c %a "$AK")" = "600" ] && [ "$(stat -c %a "$TEST_HOME/.ssh")" = "7
 case "$MOCK_LOG" in *"Permessi e proprieta' corretti"*) ok "key_usable (applicazione mock): segnala la correzione" ;; *) not_ok "key_usable (applicazione mock): segnala la correzione" ;; esac
 MOCK_LOG=""
 if key_usable "$ME" && [ -z "$MOCK_LOG" ]; then ok "key_usable e' idempotente: permessi gia' a posto, nessuna segnalazione"; else not_ok "key_usable e' idempotente: permessi gia' a posto, nessuna segnalazione"; fi
+# regressione Alpine: home setgid (2755) -> .ssh eredita il setgid e chmod 700 lo conserva (2700);
+# la correzione deve toglierlo, altrimenti la chiave risulta non correggibile e la password resta attiva
+printf '%s\n' "$PUB" > "$AK"; chmod 600 "$AK"; chmod 2700 "$TEST_HOME/.ssh"
+APPLY=1; MOCK_LOG=""
+if key_usable "$ME"; then ok "key_usable (applicazione mock): .ssh setgid 2700 corretto e chiave utilizzabile"; else not_ok "key_usable (applicazione mock): .ssh setgid 2700 corretto e chiave utilizzabile"; fi
+if [ "$(stat -c %a "$TEST_HOME/.ssh")" = "700" ]; then ok "key_usable (applicazione mock): setgid tolto, .ssh a 700"; else not_ok "key_usable (applicazione mock): setgid tolto, .ssh a 700 (trovato $(stat -c %a "$TEST_HOME/.ssh"))"; fi
 printf 'riga non valida\n' > "$AK"; chmod 600 "$AK"
 APPLY=0; MOCK_LOG=""
 if key_usable "$ME"; then not_ok "key_usable: chiave non valida non conta come accesso"; else ok "key_usable: chiave non valida non conta come accesso"; fi
@@ -199,7 +205,8 @@ case "$MOCK_LOG" in *"nessuna chiave con formato valido"*) ok "key_usable: segna
 # il guard usa key_usable e corregge i permessi in applicazione
 check "step_ssh valuta gli utenti con key_usable" grep -q 'key_usable "\$u"' "$SCRIPT"
 check "step_ssh valuta anche root con key_usable" grep -q 'key_usable root' "$SCRIPT"
-check "key_usable corregge cartella a 700 e file a 600" grep -q 'run chmod 700 "\$h/.ssh"; run chmod 600 "\$h/.ssh/authorized_keys"' "$SCRIPT"
+check "key_usable corregge cartella a 700 (setgid tolto) e file a 600" grep -q 'run chmod 700 "\$h/.ssh"; run chmod g-s "\$h/.ssh"; run chmod 600 "\$h/.ssh/authorized_keys"' "$SCRIPT"
+check "step_admin toglie il setgid da .ssh alla creazione" grep -q 'chmod 700 "\$h/.ssh" && chmod g-s "\$h/.ssh"' "$SCRIPT"
 check "key_usable corregge il proprietario" grep -q 'run chown "\$u:"' "$SCRIPT"
 check "il blocco password richiede una chiave valida e utilizzabile" grep -q 'nessun utente ha una chiave SSH valida e utilizzabile' "$SCRIPT"
 # integrazione piano: con CHIAVE_SSH nel profilo la disattivazione della password e' prevista, senza blocco

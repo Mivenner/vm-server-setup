@@ -356,7 +356,9 @@ key_usable() {
         return 0
     fi
     h="$(home_of "$u")"
-    run chmod 700 "$h/.ssh"; run chmod 600 "$h/.ssh/authorized_keys"; run chown "$u:" "$h/.ssh" "$h/.ssh/authorized_keys"
+    # chmod 700 su una cartella conserva il bit setgid ereditato da una home setgid (Alpine: home 2755,
+    # .ssh 2700): va tolto esplicitamente, altrimenti resta 2700 e la chiave risulta non correggibile
+    run chmod 700 "$h/.ssh"; run chmod g-s "$h/.ssh"; run chmod 600 "$h/.ssh/authorized_keys"; run chown "$u:" "$h/.ssh" "$h/.ssh/authorized_keys"
     have restorecon && restorecon -R "$h/.ssh" >/dev/null 2>&1
     key_check "$u"
     if [ "$K_VALID" -eq 1 ] && [ -z "$K_PROBLEMS" ]; then add "SSH" "Chiave SSH di $u" OK "Permessi e proprieta' corretti (cartella .ssh 700, authorized_keys 600, proprietario $u)"; return 0; fi
@@ -480,7 +482,7 @@ step_admin() {
     elif [ "$APPLY" -eq 0 ]; then todo "Utente amministratore" "Chiave SSH" "aggiungere la chiave pubblica a $ADMIN"
     elif [ -z "$h" ]; then add "Utente amministratore" "Chiave SSH" CRIT "Cartella home di $ADMIN non trovata"
     else
-        if mkdir -p "$h/.ssh" && printf '%s\n' "$SSH_KEY" >> "$h/.ssh/authorized_keys" && chmod 700 "$h/.ssh" && chmod 600 "$h/.ssh/authorized_keys" && chown -R "$ADMIN:" "$h/.ssh"; then
+        if mkdir -p "$h/.ssh" && printf '%s\n' "$SSH_KEY" >> "$h/.ssh/authorized_keys" && chmod 700 "$h/.ssh" && chmod g-s "$h/.ssh" && chmod 600 "$h/.ssh/authorized_keys" && chown -R "$ADMIN:" "$h/.ssh"; then
             have restorecon && restorecon -R "$h/.ssh" >/dev/null 2>&1
             add "Utente amministratore" "Chiave SSH" OK "Aggiunta a $h/.ssh/authorized_keys"
         else add "Utente amministratore" "Chiave SSH" CRIT "Scrittura della chiave non riuscita"; fi
