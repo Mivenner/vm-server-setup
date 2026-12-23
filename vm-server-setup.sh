@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VM Server Setup - prepara un server Linux appena installato partendo da un profilo: utente amministratore,
 # SSH, firewall, aggiornamenti automatici, fuso orario, pacchetti di base.
-# (c) vm technology. Senza --applica mostra solo il piano e non modifica nulla.
+# Copyright (c) 2026 vm technology. Licenza MIT: vedi il file LICENSE. Senza --applica mostra solo il piano e non modifica nulla.
 # Debian/Ubuntu, RHEL/Rocky/Alma/Fedora, openSUSE; Arch e Alpine con alcune voci non gestite. Richiede bash >= 4.
 # Uscita: piano 0 = niente da fare, 1 = modifiche previste; applicazione 0 = ok, 1 = avvisi, 2 = errori; 3 = errore d'uso.
 
-VERSION="1.0.1"; TOOL="VM Server Setup"; PREFIX="setup"
+VERSION="1.0.2"; TOOL="VM Server Setup"; PREFIX="setup"
 OUT_DIR=""; CLIENTE=""; TECNICO="${SUDO_USER:-${USER:-}}"; QUIET=0; JSON_ONLY=0; NO_COLOR=0
 SERVE=0; SERVE_PORT=8080; SERVE_BIND="127.0.0.1"
 PROFILE=""; APPLY=0; ASSUME_YES=0; OVERRIDES=()
@@ -108,7 +108,7 @@ HOST="$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo sconosciut
 START_TS="$(date +%s)"; START_ISO="$(date '+%Y-%m-%d %H:%M:%S')"; STAMP="$(date '+%Y%m%d-%H%M%S')"
 
 json_esc() { local s="$1"; s="${s//\\/\\\\}"; s="${s//\"/\\\"}"; s="${s//$'\n'/\\n}"; s="${s//$'\r'/}"; s="${s//$'\t'/\\t}"; printf '%s' "$s" | tr -d '\000-\010\013\014\016-\037'; }
-html_esc() { local s="$1"; s="${s//&/&amp;}"; s="${s//</&lt;}"; s="${s//>/&gt;}"; s="${s//\"/&quot;}"; printf '%s' "$s"; }
+html_esc() { printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g' -e "s/'/\&#39;/g"; }
 
 make_json() {
     local i
@@ -255,7 +255,7 @@ say "${C_B}$TOOL $VERSION${C_0} - profilo $PROFILE - $([ $APPLY -eq 1 ] && echo 
 # --- strumenti ---------------------------------------------------------------------------------
 run() { { printf '\n$ %s\n' "$*"; "$@"; local rc=$?; printf '[uscita %d]\n' "$rc"; return $rc; } >>"$LOG" 2>&1; }
 logtail() { tail -n 6 "$LOG" 2>/dev/null | grep -v '^\[uscita' ; }
-todo() { N_TODO=$((N_TODO+1)); add "$1" "$2" INFO "Da fare: $3"; }
+todo() { N_TODO=$((N_TODO+1)); add "$1" "$2" INFO "Da fare: $3" "${4:-}"; }
 pkg_installed() { case "$PKG" in apt) dpkg -s "$1" 2>/dev/null | grep -q '^Status:.* installed' ;; dnf|yum|zypper) rpm -q "$1" >/dev/null 2>&1 ;; pacman) pacman -Qi "$1" >/dev/null 2>&1 ;; apk) apk info -e "$1" >/dev/null 2>&1 ;; esac; }
 PKG_REFRESHED=0
 pkg_refresh() {
@@ -293,7 +293,92 @@ svc_enable() {
 svc_msg() { case "$1" in 0) echo "attivo" ;; 2) echo "installato; servizi non gestibili in questo ambiente (nessun systemd/OpenRC attivo): si avviera' al prossimo avvio o va avviato a mano" ;; *) echo "installato ma avvio non riuscito" ;; esac; }
 is_rhel_like() { case " $OS_ID $OS_LIKE " in *" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) return 0 ;; esac; return 1; }
 home_of() { getent passwd "$1" 2>/dev/null | cut -d: -f6; }
-has_key() { local h; h="$(home_of "$1")"; [ -n "$h" ] && [ -s "$h/.ssh/authorized_keys" ]; }
+# valid_key_line RIGA: vero se la riga contiene una chiave pubblica con formato valido
+# (tipo di chiave seguito da base64; eventuali opzioni di authorized_keys prima del tipo sono ammesse)
+valid_key_line() {
+    local re='(^|[[:space:]])(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com|(ssh-(rsa|ed25519)|ecdsa-sha2-nistp(256|384|521))-cert-v01@openssh\.com)[[:space:]]+[A-Za-z0-9+/]{40,}={0,3}([[:space:]]|$)'
+    [[ "$1" =~ $re ]]
+}
+# authorized_keys_valid FILE: vero se il file contiene almeno una riga con una chiave valida
+authorized_keys_valid() {
+    local f="$1" line
+    [ -r "$f" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in ''|'#'*) continue ;; esac
+        valid_key_line "$line" && return 0
+    done < "$f"
+    return 1
+}
+# key_file_problems FILE CARTELLA UTENTE: stampa i problemi di permessi/proprieta' (uno per riga, vuoto se a posto)
+key_file_problems() {
+    local f="$1" d="$2" u="$3" pm ow
+    pm="$(stat -c %a "$d" 2>/dev/null)"; ow="$(stat -c %U "$d" 2>/dev/null)"
+    [ -n "$pm" ] && [ "$pm" != "700" ] && printf 'permessi di %s: %s (attesi 700)\n' "$d" "$pm"
+    [ -n "$ow" ] && [ "$ow" != "$u" ] && printf 'proprietario di %s: %s (atteso %s)\n' "$d" "$ow" "$u"
+    pm="$(stat -c %a "$f" 2>/dev/null)"; ow="$(stat -c %U "$f" 2>/dev/null)"
+    [ -n "$pm" ] && [ "$pm" != "600" ] && printf 'permessi di %s: %s (attesi 600)\n' "$f" "$pm"
+    [ -n "$ow" ] && [ "$ow" != "$u" ] && printf 'proprietario di %s: %s (atteso %s)\n' "$f" "$ow" "$u"
+    return 0
+}
+# key_check UTENTE: imposta K_VALID (1 se authorized_keys contiene una chiave valida), K_EXISTS (1 se il file
+# esiste, anche senza chiavi valide) e K_PROBLEMS (problemi di permessi/proprieta', vuoto se a posto)
+K_VALID=0; K_EXISTS=0; K_PROBLEMS=""
+key_check() {
+    local h f
+    K_VALID=0; K_EXISTS=0; K_PROBLEMS=""
+    h="$(home_of "$1")"; [ -n "$h" ] || return 1
+    f="$h/.ssh/authorized_keys"
+    [ -e "$f" ] || return 1
+    K_EXISTS=1
+    authorized_keys_valid "$f" || return 1
+    K_VALID=1
+    K_PROBLEMS="$(key_file_problems "$f" "$h/.ssh" "$1")"
+    return 0
+}
+# has_key UTENTE: vero solo se l'utente puo' davvero entrare con una chiave (chiave valida, permessi e proprieta' a posto)
+has_key() {
+    key_check "$1" && [ -z "$K_PROBLEMS" ]
+}
+# key_usable UTENTE: vero se UTENTE potra' entrare con una chiave dopo questa esecuzione.
+# Chiave valida ma permessi/proprieta' errati: nel piano li segnala come da correggere, in applicazione li
+# corregge (700/600 e proprietario, in modo idempotente). File presente senza chiavi valide: lo segnala.
+key_usable() {
+    local u="$1" h
+    key_check "$u"
+    if [ "$K_VALID" -eq 0 ]; then
+        [ "$K_EXISTS" -eq 1 ] && add "SSH" "Chiave SSH di $u" WARN "authorized_keys esiste ma non contiene nessuna chiave con formato valido: non conta come accesso con chiave" "" "Caricare una chiave pubblica valida (ssh-ed25519, ssh-rsa o ecdsa-... seguita da base64)"
+        return 1
+    fi
+    [ -z "$K_PROBLEMS" ] && return 0
+    if [ "$APPLY" -eq 0 ]; then
+        N_TODO=$((N_TODO+1))
+        add "SSH" "Chiave SSH di $u" WARN "Chiave valida ma permessi/proprieta' da correggere: verranno impostati cartella .ssh 700, authorized_keys 600, proprietario $u" "$K_PROBLEMS"
+        return 0
+    fi
+    h="$(home_of "$u")"
+    # chmod 700 su una cartella conserva il bit setgid ereditato da una home setgid (Alpine: home 2755,
+    # .ssh 2700): va tolto esplicitamente, altrimenti resta 2700 e la chiave risulta non correggibile
+    run chmod 700 "$h/.ssh"; run chmod g-s "$h/.ssh"; run chmod 600 "$h/.ssh/authorized_keys"; run chown "$u:" "$h/.ssh" "$h/.ssh/authorized_keys"
+    have restorecon && restorecon -R "$h/.ssh" >/dev/null 2>&1
+    key_check "$u"
+    if [ "$K_VALID" -eq 1 ] && [ -z "$K_PROBLEMS" ]; then add "SSH" "Chiave SSH di $u" OK "Permessi e proprieta' corretti (cartella .ssh 700, authorized_keys 600, proprietario $u)"; return 0; fi
+    add "SSH" "Chiave SSH di $u" WARN "Permessi/proprieta' non correggibili: sshd potrebbe rifiutare la chiave" "$K_PROBLEMS"
+    return 1
+}
+# ufw_policy_deny: legge l'output di "ufw status verbose" da stdin; vero se la policy in ingresso e' deny
+ufw_policy_deny() {
+    grep -qiE '^Default:[[:space:]]*deny[[:space:]]*\(incoming\)'
+}
+# backup_file FILE: copia con timestamp (FILE.vmsetup-<data-ora>, come per sshd_config) da fare prima di
+# modificare FILE; stampa il percorso della copia (vuoto se FILE non esiste); codice 1 se la copia non riesce
+backup_file() {
+    local f="$1" bak
+    [ -e "$f" ] || return 0
+    bak="$f.vmsetup-$STAMP"
+    [ -e "$bak" ] && bak="$bak-$$"
+    cp -p "$f" "$bak" || return 1
+    printf '%s' "$bak"
+}
 sshd_bin() { command -v sshd 2>/dev/null || { [ -x /usr/sbin/sshd ] && echo /usr/sbin/sshd; }; }
 sshd_eff() { local b; b="$(sshd_bin)"; [ -n "$b" ] && [ "$IS_ROOT" -eq 1 ] && "$b" -T 2>/dev/null | awk -v k="$1" 'tolower($1)==k {print tolower($2); exit}'; }
 
@@ -301,13 +386,18 @@ sshd_eff() { local b; b="$(sshd_bin)"; [ -n "$b" ] && [ "$IS_ROOT" -eq 1 ] && "$
 step_hostname() {
     local want; want="$(cfg HOSTNAME)"; [ -z "$want" ] && return
     if [ "$HOST" = "$want" ]; then add "Sistema" "Nome host" OK "Gia' impostato: $want"; return; fi
-    if [ "$APPLY" -eq 0 ]; then todo "Sistema" "Nome host" "$HOST -> $want"; return; fi
+    if [ "$APPLY" -eq 0 ]; then todo "Sistema" "Nome host" "$HOST -> $want (prima, backup con timestamp di /etc/hosts)"; return; fi
     local ok=1
     if [ "$HAS_SYSTEMD" -eq 1 ] && have hostnamectl; then run hostnamectl set-hostname "$want" || ok=0
     else { echo "$want" > /etc/hostname && run hostname "$want"; } || ok=0; fi
     if [ "$ok" -eq 1 ]; then
-        if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts 2>/dev/null; then run sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$want/" /etc/hosts; fi
-        add "Sistema" "Nome host" OK "Impostato: $want (era $HOST)"
+        local hosts_bak="" hosts_warn=""
+        if grep -q '^127\.0\.1\.1[[:space:]]' /etc/hosts 2>/dev/null; then
+            hosts_bak="$(backup_file /etc/hosts)" || hosts_warn="backup di /etc/hosts non riuscito: riga 127.0.1.1 non aggiornata"
+            [ -z "$hosts_warn" ] && run sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$want/" /etc/hosts
+        fi
+        if [ -n "$hosts_warn" ]; then add "Sistema" "Nome host" WARN "Impostato: $want (era $HOST), ma $hosts_warn" "" "Aggiornare a mano la riga 127.0.1.1 in /etc/hosts"
+        else add "Sistema" "Nome host" OK "Impostato: $want (era $HOST)" "$([ -n "$hosts_bak" ] && printf 'Backup di /etc/hosts: %s' "$hosts_bak")"; fi
     else add "Sistema" "Nome host" CRIT "Impostazione non riuscita" "$(logtail)"; fi
 }
 step_timezone() {
@@ -392,7 +482,7 @@ step_admin() {
     elif [ "$APPLY" -eq 0 ]; then todo "Utente amministratore" "Chiave SSH" "aggiungere la chiave pubblica a $ADMIN"
     elif [ -z "$h" ]; then add "Utente amministratore" "Chiave SSH" CRIT "Cartella home di $ADMIN non trovata"
     else
-        if mkdir -p "$h/.ssh" && printf '%s\n' "$SSH_KEY" >> "$h/.ssh/authorized_keys" && chmod 700 "$h/.ssh" && chmod 600 "$h/.ssh/authorized_keys" && chown -R "$ADMIN:" "$h/.ssh"; then
+        if mkdir -p "$h/.ssh" && printf '%s\n' "$SSH_KEY" >> "$h/.ssh/authorized_keys" && chmod 700 "$h/.ssh" && chmod g-s "$h/.ssh" && chmod 600 "$h/.ssh/authorized_keys" && chown -R "$ADMIN:" "$h/.ssh"; then
             have restorecon && restorecon -R "$h/.ssh" >/dev/null 2>&1
             add "Utente amministratore" "Chiave SSH" OK "Aggiunta a $h/.ssh/authorized_keys"
         else add "Utente amministratore" "Chiave SSH" CRIT "Scrittura della chiave non riuscita"; fi
@@ -410,20 +500,23 @@ step_ssh() {
     fi
     case "$wr" in no) wr="no" ;; chiave) wr="prohibit-password" ;; si) wr="yes" ;; esac
     case "$wp" in si) wp="yes" ;; esac
-    # per non restare chiusi fuori: chi potra' ancora entrare?
-    local key_user=0 other_admin=0 u
+    # per non restare chiusi fuori: chi potra' ancora entrare? Conta solo una chiave valida e utilizzabile
+    # (formato valido, permessi 700/600 e proprietario corretti o correggibili: vedi key_usable)
+    local key_user=0 other_admin=0 u seen=""
     for u in "$ADMIN" "${SUDO_USER:-}"; do
         [ -z "$u" ] || [ "$u" = "root" ] && continue
+        case " $seen " in *" $u "*) continue ;; esac; seen="$seen $u"
         if getent passwd "$u" >/dev/null 2>&1 || { [ "$u" = "$ADMIN" ] && [ "$APPLY" -eq 0 ]; }; then other_admin=1; fi
-        if has_key "$u" || { [ "$u" = "$ADMIN" ] && [ -n "$SSH_KEY" ] && [ "$APPLY" -eq 0 ]; }; then key_user=1; fi
+        if key_usable "$u" || { [ "$u" = "$ADMIN" ] && [ -n "$SSH_KEY" ] && [ "$APPLY" -eq 0 ]; }; then key_user=1; fi
     done
     if [ "$wr" = "no" ] && [ "$other_admin" -eq 0 ]; then
         add "SSH" "Accesso di root" WARN "Non disattivato: non c'e' un altro utente amministratore con cui entrare" "" "Indicare UTENTE_ADMIN nel profilo"; wr=""
     fi
     if [ "$wp" = "no" ]; then
-        local root_key=0; has_key root && [ "${wr:-$(sshd_eff permitrootlogin)}" != "no" ] && root_key=1
+        local root_key=0 eff_r; eff_r="${wr:-$(sshd_eff permitrootlogin)}"
+        if [ "$eff_r" != "no" ] && key_usable root; then root_key=1; fi
         if [ "$key_user" -eq 0 ] && [ "$root_key" -eq 0 ]; then
-            add "SSH" "Accesso con password" WARN "Non disattivato: nessun utente ha una chiave SSH, si resterebbe chiusi fuori" "" "Indicare CHIAVE_SSH nel profilo o caricare prima una chiave"; wp=""
+            add "SSH" "Accesso con password" WARN "Non disattivato: nessun utente ha una chiave SSH valida e utilizzabile, si resterebbe chiusi fuori" "" "Indicare CHIAVE_SSH nel profilo o caricare prima una chiave valida"; wp=""
         fi
     fi
     [ -z "$wr$wp" ] && return
@@ -468,29 +561,48 @@ step_firewall() {
     if have firewall-cmd; then fw="firewalld"; elif have ufw; then fw="ufw"; else case "$PKG" in dnf|yum|zypper) fw="firewalld" ;; *) fw="ufw" ;; esac; fi
     if [ "$IN_CONTAINER" -eq 1 ]; then add "Firewall" "Firewall ($fw)" NA "In un container il firewall va gestito sull'host: voce saltata"; return; fi
     if [ "$fw" = "ufw" ]; then
+        local policy_ok=0 existing="Regole ufw preesistenti: non leggibili in questa esecuzione (serve root e ufw installato); verranno salvate prima di applicare"
         if have ufw && [ "$IS_ROOT" -eq 1 ]; then
             cur="$(ufw status 2>/dev/null)"
-            if grep -q '^Status: active' <<<"$cur"; then for p in "${ports[@]}"; do grep -qE "^${p}[[:space:]]+ALLOW" <<<"$cur" || missing="$missing $p"; done; [ -z "$missing" ] && { add "Firewall" "Firewall (ufw)" OK "Gia' attivo con le porte ${ports[*]}"; return; }; fi
+            existing="Regole ufw preesistenti: $(printf '%s\n' "$cur" | awk '/ALLOW|DENY|REJECT|LIMIT/ {gsub(/[[:space:]]+/, " "); printf "%s%s", sep, $0; sep="; "} END {if (!sep) printf "nessuna"}') (restano attive: lo script aggiunge porte e policy, non rimuove regole)"
+            ufw status verbose 2>/dev/null | ufw_policy_deny && policy_ok=1
+            if grep -q '^Status: active' <<<"$cur"; then for p in "${ports[@]}"; do grep -qE "^${p}[[:space:]]+ALLOW" <<<"$cur" || missing="$missing $p"; done; [ "$policy_ok" -eq 0 ] && missing="$missing policy-deny"; [ -z "$missing" ] && { add "Firewall" "Firewall (ufw)" OK "Gia' attivo, policy predefinita in ingresso deny, porte ${ports[*]}" "$existing"; return; }; fi
         fi
-        if [ "$APPLY" -eq 0 ]; then todo "Firewall" "Firewall (ufw)" "attivare ufw e aprire ${ports[*]} (tutto il resto in ingresso viene bloccato)"; return; fi
+        if [ "$APPLY" -eq 0 ]; then todo "Firewall" "Firewall (ufw)" "salvare lo stato attuale di ufw in un file ufw-status-prima-<data-ora>.txt nella cartella di output, aprire ${ports[*]}, impostare la policy predefinita in ingresso su deny (ufw default deny incoming) e attivare ufw: tutto il resto in ingresso non coperto da regole preesistenti viene bloccato" "$existing"; return; fi
         have ufw || pkg_install ufw
         have ufw || { add "Firewall" "Firewall (ufw)" CRIT "ufw non installabile" "$(logtail)"; return; }
+        # backup dello stato prima di cambiare policy e regole; poi porte, policy deny e attivazione, in quest'ordine
+        local fw_bak="$OUT_DIR/ufw-status-prima-$STAMP.txt"
+        { printf '# Stato di ufw prima delle modifiche di VM Server Setup - %s\n' "$START_ISO"; ufw status verbose 2>&1; } > "$fw_bak" 2>/dev/null || fw_bak=""
         local ok=1; for p in "${ports[@]}"; do run ufw allow "$p" || ok=0; done
-        if [ "$ok" -eq 1 ] && run ufw --force enable; then add "Firewall" "Firewall (ufw)" OK "Attivo; porte aperte: ${ports[*]}"
+        [ "$ok" -eq 1 ] && { run ufw default deny incoming || ok=0; }
+        if [ "$ok" -eq 1 ] && run ufw --force enable; then add "Firewall" "Firewall (ufw)" OK "Attivo; policy predefinita in ingresso: deny; porte aperte: ${ports[*]}" "$([ -n "$fw_bak" ] && printf 'Stato precedente salvato in %s' "$fw_bak")"
         else add "Firewall" "Firewall (ufw)" CRIT "Attivazione non riuscita" "$(logtail)"; fi
     else
+        local zone="" tgt="" existing="Regole firewalld preesistenti: non leggibili in questa esecuzione (firewalld non attivo o non installato); verranno salvate prima di applicare"
         if have firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
             cur=" $(firewall-cmd --list-ports 2>/dev/null) "; local svcs; svcs=" $(firewall-cmd --list-services 2>/dev/null) "
+            zone="$(firewall-cmd --get-default-zone 2>/dev/null)"; [ -z "$zone" ] && zone="public"
+            tgt="$(firewall-cmd --zone="$zone" --get-target 2>/dev/null)"
+            existing="Regole firewalld preesistenti nella zona $zone: servizi ${svcs:- nessuno}; porte${cur:- nessuna}; target ${tgt:-default} (restano attive: lo script aggiunge porte e target, non rimuove regole)"
             for p in "${ports[@]}"; do case "$cur" in *" $p "*) continue ;; esac; [ "$p" = "22/tcp" ] && [[ "$svcs" == *" ssh "* ]] && continue; missing="$missing $p"; done
-            [ -z "$missing" ] && { add "Firewall" "Firewall (firewalld)" OK "Gia' attivo con le porte ${ports[*]}"; return; }
+            [ "$tgt" = "ACCEPT" ] && missing="$missing policy-deny"
+            [ -z "$missing" ] && { add "Firewall" "Firewall (firewalld)" OK "Gia' attivo con le porte ${ports[*]} (zona $zone, target ${tgt:-default}: il traffico in ingresso non elencato viene bloccato)" "$existing"; return; }
         fi
-        if [ "$APPLY" -eq 0 ]; then todo "Firewall" "Firewall (firewalld)" "attivare firewalld e aprire ${ports[*]}"; return; fi
+        if [ "$APPLY" -eq 0 ]; then todo "Firewall" "Firewall (firewalld)" "salvare lo stato attuale di firewalld in un file firewalld-stato-prima-<data-ora>.txt nella cartella di output, aprire ${ports[*]} nella zona predefinita, impostarne il target su DROP (policy predefinita in ingresso: blocco) e attivare firewalld" "$existing"; return; fi
         have firewall-cmd || pkg_install firewalld
         have firewall-cmd || { add "Firewall" "Firewall (firewalld)" CRIT "firewalld non installabile" "$(logtail)"; return; }
         if [ "$HAS_SYSTEMD" -eq 0 ]; then add "Firewall" "Firewall (firewalld)" WARN "Installato ma non avviabile: systemd non attivo"; return; fi
-        # le porte vengono aperte nella configurazione permanente prima di avviare, cosi' SSH non cade
-        local ok=1; for p in "${ports[@]}"; do run firewall-offline-cmd --add-port="$p" || ok=0; done
-        if [ "$ok" -eq 1 ] && run systemctl enable --now firewalld && run firewall-cmd --reload; then add "Firewall" "Firewall (firewalld)" OK "Attivo; porte aperte: ${ports[*]}"
+        zone="$(firewall-offline-cmd --get-default-zone 2>/dev/null)"; [ -z "$zone" ] && zone="public"
+        local fw_bak="$OUT_DIR/firewalld-stato-prima-$STAMP.txt"
+        { printf '# Stato di firewalld prima delle modifiche di VM Server Setup - %s\nZona predefinita: %s\n' "$START_ISO" "$zone"; firewall-cmd --list-all-zones 2>/dev/null || firewall-offline-cmd --zone="$zone" --list-all 2>&1; } > "$fw_bak" 2>/dev/null || fw_bak=""
+        # le porte vengono aperte nella configurazione permanente prima di avviare, cosi' SSH non cade; poi target DROP e avvio
+        local ok=1; for p in "${ports[@]}"; do run firewall-offline-cmd --zone="$zone" --add-port="$p" || ok=0; done
+        if [ "$ok" -eq 1 ] && ! run firewall-offline-cmd --zone="$zone" --set-target=DROP; then
+            # versioni senza --set-target offline: va bene solo se il target attuale blocca gia' il traffico non elencato
+            case "$(firewall-offline-cmd --zone="$zone" --get-target 2>/dev/null)" in default|DROP|REJECT|%%REJECT%%) ;; *) ok=0 ;; esac
+        fi
+        if [ "$ok" -eq 1 ] && run systemctl enable --now firewalld && run firewall-cmd --reload; then add "Firewall" "Firewall (firewalld)" OK "Attivo; zona $zone con target DROP (policy predefinita in ingresso: blocco); porte aperte: ${ports[*]}" "$([ -n "$fw_bak" ] && printf 'Stato precedente salvato in %s' "$fw_bak")"
         else add "Firewall" "Firewall (firewalld)" CRIT "Attivazione non riuscita" "$(logtail)"; fi
     fi
 }
@@ -499,10 +611,12 @@ step_autoupdate() {
     local t="Aggiornamenti automatici"
     case "$PKG" in
     apt)
-        local f="/etc/apt/apt.conf.d/20auto-upgrades"
+        local f="/etc/apt/apt.conf.d/20auto-upgrades" bak=""
         if pkg_installed unattended-upgrades && grep -qs 'Unattended-Upgrade "1"' "$f" && grep -qs 'Update-Package-Lists "1"' "$f"; then add "Aggiornamenti" "$t" OK "Gia' attivi (unattended-upgrades, aggiornamenti di sicurezza)"; return; fi
-        if [ "$APPLY" -eq 0 ]; then todo "Aggiornamenti" "$t" "installare e attivare unattended-upgrades (aggiornamenti di sicurezza)"; return; fi
-        if pkg_install unattended-upgrades && printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$f"; then add "Aggiornamenti" "$t" OK "Attivati con unattended-upgrades (aggiornamenti di sicurezza, ogni giorno)"
+        if [ "$APPLY" -eq 0 ]; then todo "Aggiornamenti" "$t" "installare e attivare unattended-upgrades (aggiornamenti di sicurezza; backup con timestamp di $f prima di scriverlo, se esiste)"; return; fi
+        pkg_install unattended-upgrades || { add "Aggiornamenti" "$t" CRIT "Attivazione non riuscita" "$(logtail)"; return; }
+        bak="$(backup_file "$f")" || { add "Aggiornamenti" "$t" CRIT "Backup di $f non riuscito: file non modificato"; return; }
+        if printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' > "$f"; then add "Aggiornamenti" "$t" OK "Attivati con unattended-upgrades (aggiornamenti di sicurezza, ogni giorno)" "$([ -n "$bak" ] && printf 'Backup del file precedente: %s' "$bak")"
         else add "Aggiornamenti" "$t" CRIT "Attivazione non riuscita" "$(logtail)"; fi ;;
     dnf|yum)
         local conf="" timer="" c
@@ -510,8 +624,10 @@ step_autoupdate() {
             [ "$HAS_SYSTEMD" -eq 1 ] && timer="$(systemctl list-unit-files 2>/dev/null | awk '$1 ~ /^dnf5?-automatic\.timer$/ {print $1; exit}')"; }
         find_dnf_auto
         if [ -n "$conf" ] && grep -qE '^[[:space:]]*apply_updates[[:space:]]*=[[:space:]]*yes' "$conf" && [ -n "$timer" ] && systemctl is-enabled "$timer" >/dev/null 2>&1; then add "Aggiornamenti" "$t" OK "Gia' attivi (dnf-automatic)"; return; fi
-        if [ "$APPLY" -eq 0 ]; then todo "Aggiornamenti" "$t" "installare e attivare dnf-automatic (aggiornamenti di sicurezza)"; return; fi
+        if [ "$APPLY" -eq 0 ]; then todo "Aggiornamenti" "$t" "installare e attivare dnf-automatic (aggiornamenti di sicurezza; backup con timestamp di automatic.conf prima di modificarlo, se esiste)"; return; fi
         pkg_install dnf-automatic || pkg_install dnf5-plugin-automatic; find_dnf_auto
+        local bak=""
+        if [ -n "$conf" ]; then bak="$(backup_file "$conf")" || { add "Aggiornamenti" "$t" CRIT "Backup di $conf non riuscito: file non modificato"; return; }; fi
         if [ -z "$conf" ] && [ -d /etc/dnf/dnf5-plugins ]; then conf="/etc/dnf/dnf5-plugins/automatic.conf"; : > "$conf"; fi
         if [ -z "$conf" ]; then add "Aggiornamenti" "$t" CRIT "dnf-automatic non installabile" "$(logtail)"; return; fi
         if grep -q '^\[commands\]' "$conf"; then
@@ -519,8 +635,8 @@ step_autoupdate() {
             grep -qE '^apply_updates' "$conf" || sed -i '/^\[commands\]/a apply_updates = yes' "$conf"
             grep -qE '^upgrade_type' "$conf" || sed -i '/^\[commands\]/a upgrade_type = security' "$conf"
         else printf '[commands]\napply_updates = yes\nupgrade_type = security\n' >> "$conf"; fi
-        if [ "$HAS_SYSTEMD" -eq 0 ]; then add "Aggiornamenti" "$t" WARN "Configurati in $conf, ma il timer non e' attivabile: systemd non attivo" "" "Al primo avvio: systemctl enable --now dnf-automatic.timer"; return; fi
-        if [ -n "$timer" ] && run systemctl enable --now "$timer"; then add "Aggiornamenti" "$t" OK "Attivati con $timer (solo aggiornamenti di sicurezza)"
+        if [ "$HAS_SYSTEMD" -eq 0 ]; then add "Aggiornamenti" "$t" WARN "Configurati in $conf, ma il timer non e' attivabile: systemd non attivo" "$([ -n "$bak" ] && printf 'Backup del file precedente: %s' "$bak")" "Al primo avvio: systemctl enable --now dnf-automatic.timer"; return; fi
+        if [ -n "$timer" ] && run systemctl enable --now "$timer"; then add "Aggiornamenti" "$t" OK "Attivati con $timer (solo aggiornamenti di sicurezza)" "$([ -n "$bak" ] && printf 'Backup del file precedente: %s' "$bak")"
         else add "Aggiornamenti" "$t" CRIT "Timer non attivato" "$(logtail)"; fi ;;
     *)  add "Aggiornamenti" "$t" NA "Non gestiti da questo strumento su $OS_NAME" "" "$([ "$PKG" = "pacman" ] && echo "Su Arch gli aggiornamenti non presidiati sono sconsigliati" || echo "Configurare a mano lo strumento della distribuzione")" ;;
     esac
@@ -530,19 +646,22 @@ step_fail2ban() {
     local jail="/etc/fail2ban/jail.d/vm-server-setup.local"
     if [ "$IN_CONTAINER" -eq 1 ]; then add "Sicurezza" "fail2ban" NA "In un container non puo' agire sul firewall: voce saltata"; return; fi
     if pkg_installed fail2ban && [ -f "$jail" ] && { [ "$HAS_SYSTEMD" -eq 0 ] || systemctl is-active fail2ban >/dev/null 2>&1; }; then add "Sicurezza" "fail2ban" OK "Gia' installato e attivo su SSH"; return; fi
-    if [ "$APPLY" -eq 0 ]; then todo "Sicurezza" "fail2ban" "installare fail2ban e proteggere SSH"; return; fi
+    if [ "$APPLY" -eq 0 ]; then todo "Sicurezza" "fail2ban" "installare fail2ban e proteggere SSH (backup con timestamp della jail $jail prima di scriverla, se esiste)"; return; fi
     if ! pkg_installed fail2ban; then
         is_rhel_like && ! pkg_installed epel-release && pkg_install epel-release
         pkg_install fail2ban || { add "Sicurezza" "fail2ban" CRIT "Installazione non riuscita" "$(logtail)"; return; }
     fi
     mkdir -p /etc/fail2ban/jail.d
+    local bak bak_det=""; bak="$(backup_file "$jail")" || { add "Sicurezza" "fail2ban" CRIT "Backup di $jail non riuscito: jail non modificata"; return; }
+    [ -n "$bak" ] && bak_det="Backup della jail precedente: $bak"
     { printf '# Scritto da VM Server Setup\n[sshd]\nenabled = true\nmaxretry = 5\nfindtime = 10m\nbantime = 1h\n'
       if [ ! -f /var/log/auth.log ] && [ ! -f /var/log/secure ] && [ "$HAS_SYSTEMD" -eq 1 ]; then printf 'backend = systemd\n'; fi; } > "$jail"
     if grep -q 'backend = systemd' "$jail" && [ "$PKG" = "apt" ]; then pkg_installed python3-systemd || pkg_install python3-systemd; fi
     svc_enable fail2ban; local rc=$?
     [ "$rc" -eq 0 ] && [ "$HAS_SYSTEMD" -eq 1 ] && run systemctl restart fail2ban
-    if [ "$rc" -eq 0 ]; then add "Sicurezza" "fail2ban" OK "Attivo su SSH: 5 tentativi falliti in 10 minuti = blocco di 1 ora"
-    else add "Sicurezza" "fail2ban" WARN "fail2ban: $(svc_msg $rc)" "$(logtail)"; fi
+    if [ "$rc" -eq 0 ]; then add "Sicurezza" "fail2ban" OK "Attivo su SSH: 5 tentativi falliti in 10 minuti = blocco di 1 ora" "$bak_det"
+    else add "Sicurezza" "fail2ban" WARN "fail2ban: $(svc_msg $rc)" "$bak_det
+$(logtail)"; fi
 }
 step_guest_agent() {
     yes_ GUEST_AGENT || return

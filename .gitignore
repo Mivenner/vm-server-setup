@@ -1,0 +1,8 @@
+# Report e log generati da vm-server-setup.sh
+server-setup/
+setup_*.html
+setup_*.json
+setup_*.log
+index.html
+*-prima-*.txt
+*.vmsetup-*
